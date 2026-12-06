@@ -3,23 +3,18 @@
 Include config.d/*
 
 Host *
-  # limit to SSH2 only (the default value)
-  Protocol 2
-
   # enables the sharing of multiple sessions over a single network connection
   ControlMaster auto
-  ControlPath ~/.ssh/control/%r@%h:%p
+  ControlPath ~/.ssh/control/%C
   ControlPersist 1800
 
-  # use compression
-  Compression yes
   # number of server alive messages
   ServerAliveCountMax 10
   # timeout interval in seconds
   ServerAliveInterval 20
 
   # don't use challenge-response authentication
-  ChallengeResponseAuthentication no
+  KbdInteractiveAuthentication no
   # Ensure KnownHosts are unreadable if leaked, otherwise it is easier to know
   # which hosts your keys have access to
   HashKnownHosts yes
@@ -33,9 +28,9 @@ Host *
 
   # allow only secure symmetric ciphers
   Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
-  # allow only secure MACs
-  MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,umac-128-etm@openssh.com,hmac-sha2-512,hmac-sha2-256,umac-128@openssh.com
-  # allow only secure key exchange algorithms
-  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256,diffie-hellman-group-exchange-sha256
-  # host key algorithms the client wants to use in order of preference
-  HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com,ssh-rsa-cert-v01@openssh.com,ssh-ed25519,ssh-rsa
+  # AEAD ciphers only, so the MAC setting is irrelevant; keep only ETM MACs
+  MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
+  # post-quantum hybrid key exchange only (no fallback to classical KEX)
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512
+  # host key algorithms in order of preference (no SHA-1 based ssh-rsa)
+  HostKeyAlgorithms ssh-ed25519-cert-v01@openssh.com,ssh-ed25519,rsa-sha2-512-cert-v01@openssh.com,rsa-sha2-256-cert-v01@openssh.com,rsa-sha2-512,rsa-sha2-256
