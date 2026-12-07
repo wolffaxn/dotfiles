@@ -129,6 +129,9 @@ packages:
           - zsh
       casks:
         core:
+          - antigravity
+          - antigravity-cli
+          - betterdisplay
           - claude
           - copilot-cli
           - discord
@@ -139,6 +142,7 @@ packages:
           - hammerspoon
           - karabiner-elements
           - keepassxc
+          - librewolf
           - obsidian
           - protonvpn
           - spotify
