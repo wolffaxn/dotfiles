@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  validate:
+    name: Validate Configs & Scripts
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate YAML files
+        run: |
+          ruby -ryaml -e '
+            Dir.glob("{.chezmoidata/*.{yml,yaml},.github/*.{yml,yaml},.github/workflows/*.{yml,yaml}}").each do |f|
+              YAML.load_file(f)
+              puts "OK: #{f}"
+            end
+          '
+
+      - name: Validate TOML files
+        run: |
+          python3 -c '
+          import pathlib, tomllib
+          for path in [".chezmoiexternal.toml", "dot_config/starship.toml"]:
+              with pathlib.Path(path).open("rb") as f:
+                  tomllib.load(f)
+              print(f"OK: {path}")
+          '
+
+      - name: Check shell script syntax
+        run: |
+          bash -n \
+            scripts/macos/brew.sh \
+            private_dot_local/bin/executable_git-sync \
+            private_dot_local/bin/executable_git-update \
+            private_dot_local/bin/executable_nix-build \
+            private_dot_local/bin/executable_sync-forks
