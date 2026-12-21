@@ -30,27 +30,29 @@ echo "🔗 Starting symlink deployment to ${TARGET_DIR}..."
 
 # Find all skill subdirectories across all repositories inside the base folder
 # e.g., matching $HOME/.local/share/skills/[repo_name]/skills/[skill_name]
-find "${BASE_SRC_DIR%/}/skills" -mindepth 1 -maxdepth 1 -type d | while read -r skill_path; do
+if [ -d "${BASE_SRC_DIR}" ]; then
+    find "${BASE_SRC_DIR}" -mindepth 3 -maxdepth 3 -path "${BASE_SRC_DIR%/}/*/skills/*" -type d | while read -r skill_path; do
 
-    skill_name=$(basename "${skill_path}")
-    link_target="${TARGET_DIR%/}/${skill_name}"
+        skill_name=$(basename "${skill_path}")
+        link_target="${TARGET_DIR%/}/${skill_name}"
 
-    # Extract repository name from path for conflict tagging (the folder before /skills)
-    repo_name=$(basename "$(dirname "$(dirname "${skill_path}")")")
+        # Extract repository name from path for conflict tagging (the folder before /skills)
+        repo_name=$(basename "$(dirname "$(dirname "${skill_path}")")")
 
-    # Conflict management: Check if the link/folder already exists
-    if [ -e "${link_target}" ] || [ -L "${link_target}" ]; then
-        # If it's an existing symlink pointing somewhere else
-        if [ "$(readlink "${link_target}")" != "${skill_path}" ]; then
-            # Conflict: Same skill name found in multiple repositories
-            conflict_target="${link_target}_conflict-${repo_name}"
-            ln -sfn "${skill_path}" "${conflict_target}"
-            echo "⚠️ Conflict for skill '$skill_name'. Alternative link created: ${conflict_target}"
+        # Conflict management: Check if the link/folder already exists
+        if [ -e "${link_target}" ] || [ -L "${link_target}" ]; then
+            # If it's an existing symlink pointing somewhere else
+            if [ "$(readlink "${link_target}")" != "${skill_path}" ]; then
+                # Conflict: Same skill name found in multiple repositories
+                conflict_target="${link_target}_conflict-${repo_name}"
+                ln -sfn "${skill_path}" "${conflict_target}"
+                echo "⚠️ Conflict for skill '$skill_name'. Alternative link created: ${conflict_target}"
+            fi
+        else
+            # No conflict -> Create standard symlink
+            ln -s "${skill_path}" "${link_target}"
         fi
-    else
-        # No conflict -> Create standard symlink
-        ln -s "${skill_path}" "${link_target}"
-    fi
-done
+    done
+fi
 
 echo "✅ Symlink completed."
