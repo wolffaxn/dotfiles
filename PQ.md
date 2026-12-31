@@ -2,7 +2,7 @@
 
 Status and procedure for post-quantum cryptography in this dotfiles repository (OpenSSH and GnuPG).
 
-Reviewed with OpenSSH 10.6p2 and GnuPG 2.5.24 (libgcrypt 1.12.4).
+Reviewed with OpenSSH 10.7p2 and GnuPG 2.5.24 (libgcrypt 1.12.5).
 
 ## Table of contents
 
@@ -11,7 +11,7 @@ Reviewed with OpenSSH 10.6p2 and GnuPG 2.5.24 (libgcrypt 1.12.4).
   - [Current state](#current-state)
   - [Verifying a host](#verifying-a-host)
   - [Adding a host without PQ support](#adding-a-host-without-pq-support)
-  - [PQ signatures (future)](#pq-signatures-future)
+  - [PQ signatures and Ed25519 migration](#pq-signatures-and-ed25519-migration)
 - [GnuPG](#gnupg)
   - [Current state](#current-state-1)
   - [Migration plan: add a PQ encryption subkey](#migration-plan-add-a-pq-encryption-subkey)
@@ -29,8 +29,10 @@ Reviewed with OpenSSH 10.6p2 and GnuPG 2.5.24 (libgcrypt 1.12.4).
 
 ## Threat model
 
-- **Key exchange / encryption:** vulnerable to "harvest now, decrypt later". Traffic recorded today could be decrypted by a future quantum computer. This is the urgent part, so hybrid PQ algorithms are used.
-- **Signatures / authentication:** cannot be forged retroactively. Migration is less urgent and tooling support is still immature.
+- **Key exchange / encryption:** vulnerable to "harvest now, decrypt later". Traffic recorded today could be decrypted by a future quantum computer or cryptanalytic breakthrough. This has the highest urgency, so hybrid PQ algorithms are used.
+- **Signatures / authentication and sub-384-bit ECC:** Following the [USG Follow-Up Joint Statement on Post-Quantum Cryptography](https://www.nsa.gov/Press-Room/Press-Releases-Statements/Press-Release-View/Article/4687735/usg-follow-up-joint-statement-on-post-quantum-cryptography/) (2026-12-30) and updated NIST transition timelines, prime-field elliptic curves smaller than 384 bits (explicitly P-256, Ed25519, and standalone X25519/Curve25519), DSA, deprecated DH groups, and pairing-based ECC are targeted for accelerated migration (NIST: deprecated immediately, disallowed after 2027-12-31).
+- **Interim classical alternatives:** Where PQ signatures (ML-DSA) are not yet supported, NIST P-384, P-521, and RSA (≥ 3072-bit) remain permitted as transitional choices (NIST: deprecated after 2028-12-31, disallowed after 2032-12-31).
+- **Hybrid PQ constructions:** Combining ML-KEM with X25519 (e.g. `mlkem768x25519-sha256`, `ky768_cv25519`) remains protected by the ML-KEM component even if X25519 is weakened.
 
 ## OpenSSH
 
@@ -43,13 +45,13 @@ Configured in `private_dot_ssh/config` (global) and `private_dot_ssh/config.d/*`
 | `KexAlgorithms` | `mlkem768x25519-sha256`, `sntrup761x25519-sha512` (PQ hybrid only, no classical fallback) |
 | `Ciphers` | `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com` |
 | `MACs` | `hmac-sha2-512-etm@openssh.com`, `hmac-sha2-256-etm@openssh.com` |
-| `HostKeyAlgorithms` | Ed25519 (and certs), then `rsa-sha2-512`/`rsa-sha2-256` (and certs). No SHA-1 `ssh-rsa`. |
-| User keys | Ed25519 (`id_ed25519_sk` for GitHub, FIDO2-backed) |
+| `HostKeyAlgorithms` | PQ hybrids (`ssh-mldsa87-p384`, `ssh-mldsa44-ed25519`, and certs), then NIST P-384/P-521 (`ecdsa-sha2-nistp384`/`nistp521`), then `rsa-sha2-512`/`rsa-sha2-256`, then `ssh-ed25519` as temporary compatibility fallback. No SHA-1 `ssh-rsa`, no P-256. |
+| User keys | Currently Ed25519 (`id_ed25519_sk` for GitHub, `vm_ed25519` for `pve01`) — slated for migration off Ed25519 |
 
 Per-host exceptions:
 
-- `pve01` (`config.d/homelab`) additionally allows `curve25519-sha256` as fallback, because PQ support of that server is unverified. Remove the fallback once it is confirmed to support ML-KEM.
-- `github.com` (`config.d/github`) is PQ-only. Verified on 2026-12-06 that GitHub accepts both `mlkem768x25519-sha256` and `sntrup761x25519-sha512`.
+- `pve01` (`config.d/homelab`) additionally allows `ecdh-sha2-nistp384,ecdh-sha2-nistp521` as classical fallback (replacing `curve25519-sha256`), because PQ support of that server is unverified. Remove the fallback once it is confirmed to support ML-KEM.
+- `github.com` (`config.d/github`) is PQ-only for KEX. Verified on 2026-12-06 that GitHub accepts both `mlkem768x25519-sha256` and `sntrup761x25519-sha512`.
 
 ### Verifying a host
 
@@ -70,18 +72,23 @@ ssh -G <host> | grep -E '^(kexalgorithms|ciphers|macs|hostkeyalgorithms) '
 
 ### Adding a host without PQ support
 
-Hosts that only offer classical KEX need an explicit entry, because the global setting rejects them:
+Hosts that only offer classical KEX need an explicit entry, because the global setting rejects them. Prefer NIST P-384/P-521 over `curve25519-sha256` or `ecdh-sha2-nistp256`:
 
 ```sshconfig
 Host legacy-host
-  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256
+  KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,ecdh-sha2-nistp384,ecdh-sha2-nistp521
 ```
 
 Keep PQ algorithms first so PQ is negotiated whenever available.
 
-### PQ signatures (future)
+### PQ signatures and Ed25519 migration
 
-OpenSSH 10.6 already knows `ssh-mldsa44-ed25519` (ML-DSA-44 + Ed25519 hybrid), e.g. default identity `~/.ssh/id_mldsa44_ed25519`. Servers rarely offer it, so it is **not** enabled in `HostKeyAlgorithms` or used for authentication yet. Revisit when GitHub or other servers advertise it (see `server-sig-algs` in `ssh -v` output).
+OpenSSH 10.7 supports both `ssh-mldsa87-p384` (ML-DSA-87 + NIST P-384) and `ssh-mldsa44-ed25519` (ML-DSA-44 + Ed25519), switched `ssh-keygen`'s default key type to ECDSA P-384, and added FIDO2 ES384 support (`sk-ecdsa-sha2-nistp384@openssh.com`).
+
+- **Host keys:** `ssh-mldsa87-p384*` and `ssh-mldsa44-ed25519*` are enabled at the top of `HostKeyAlgorithms`, followed by P-384/P-521 and RSA-SHA2. Remove the trailing `ssh-ed25519*` fallback once all target hosts offer ML-DSA, P-384/P-521, or RSA-SHA2 and `known_hosts` entries are updated.
+- **User keys (`vm_ed25519`, `id_ed25519_sk`):**
+  - For `pve01` (homelab): migrate to `ssh-mldsa87-p384` once the server runs OpenSSH ≥ 10.7, or use ECDSA P-384 (`ssh-keygen -t ecdsa -b 384`) as an interim key.
+  - For `github.com`: GitHub does not yet accept ML-DSA user keys (check `server-sig-algs` in `ssh -v` periodically). As an interim step off Ed25519, test `sk-ecdsa-sha2-nistp384@openssh.com` (if supported by both the FIDO2 token and GitHub) or use ECDSA P-384 / RSA ≥ 3072-bit.
 
 ## GnuPG
 
@@ -101,14 +108,17 @@ Key `5B27 0D6B 6BBD 7FC9 86EB 6BD5 9BEE 9280 430E 33B0` (primary key is offline,
 | `4796CEF4BD35A2B7` | Curve25519 (cv25519) | Encrypt | 2028-06-24 |
 | `964C06AD8D138ACB` | Ed25519 | Authenticate (SSH via gpg-agent) | 2028-06-24 |
 
-The key is modern but **not post-quantum**: the encryption subkey (cv25519) is the part exposed to harvest-now-decrypt-later.
+The key is **not post-quantum** and relies exclusively on 25519 curves:
+
+- The encryption subkey (`cv25519`) is exposed to harvest-now-decrypt-later and is deprecated under the 2026-12-30 USG/NIST guidance (highest priority).
+- The primary (`[C]`), signing (`[S]`), and authentication (`[A]`) keys use `Ed25519`, which is also slated for accelerated migration (NIST: disallowed after 2027-12-31).
 
 ### Migration plan: add a PQ encryption subkey
 
-GnuPG 2.5 supports Kyber (ML-KEM-768 + X25519 composite) as `ky768_cv25519`. Ed25519 signatures have no PQ replacement in GnuPG; keep them.
+GnuPG 2.5.24 supports ML-KEM (Kyber) hybrid encryption subkeys such as `ky768_cv25519` (ML-KEM-768 + X25519) and `ky1024_cv448` / `ky1024_bp384` (plus RFC-9980 mode via `--allow-9980`). ML-DSA signatures are not yet available in GnuPG; if ML-DSA is not ready before the 2027-12-31 deprecation deadline, plan a full key rotation of the primary key and `[S]`/`[A]` subkeys to `nistp384`, `nistp521`, or `rsa4096` as an interim bridge (and update `default-key` in `gpg.conf`, `gpg_keyid` in `.chezmoi.toml.tmpl`, and `signing.key` in `dot_config/jj/config.toml`).
 
 > [!WARNING]
-> GnuPG 2.5.x is the development branch. Not all software can use PQ keys: older GnuPG, Thunderbird, ProtonMail, Sequoia and others may not support them. Keep the cv25519 subkey alongside the PQ subkey so classical senders keep working.
+> GnuPG 2.5.x is the development branch. Not all software can use PQ keys: older GnuPG, Thunderbird, ProtonMail, Sequoia and others may not support them. Keep a classical encryption subkey only as long as needed for correspondents without PQ support, and plan to retire `cv25519` (or replace the classical fallback with `nistp384`) before 2027-12-31.
 
 Backup location: `~/.gnupg_20230626` (key `9BEE9280430E33B0`):
 
@@ -295,13 +305,15 @@ To restore the **full** key (for example for the PQ migration), follow steps 1-2
 
 ### Open decisions
 
-- Whether to keep the cv25519 subkey long term (needed for compatibility) or drop it after all relevant clients support PQ.
-- Whether the YubiKey (`scdaemon.conf`) matters here: the Kyber subkey is a software key, because the current YubiKey 5 does not support ML-KEM.
+- Whether to retire the `cv25519` encryption subkey immediately after adding a PQ subkey or replace the classical fallback with `nistp384` until all correspondents support PQ.
+- Whether to rotate the `Ed25519` primary/signing/auth keys to `nistp384`/`nistp521` (interim) now or wait to see if GnuPG adds ML-DSA support well ahead of 2027-12-31.
+- Whether the YubiKey (`scdaemon.conf`) matters here: the Kyber subkey is a software key, because the current YubiKey 5 does not support ML-KEM (note: YubiKey 5 OpenPGP firmware ≥ 5.2.3 supports `nistp384`).
 
 ## Review checklist (periodic)
 
-- [ ] `ssh -V` / `gpg --version` current; new PQ algorithms available?
-- [ ] `pve01` and other hosts: PQ KEX supported now? Remove the `curve25519-sha256` fallbacks.
-- [ ] Servers advertising `ssh-mldsa44-ed25519`? Consider PQ host key and user key.
-- [ ] GnuPG PQ support in the stable branch and in the clients used by correspondents.
-- [ ] Key expiry (2028-06-24): extend or rotate, ideally to include PQ.
+- [ ] `ssh -V` / `gpg --version` current; new PQ algorithms available (especially ML-DSA in GnuPG)?
+- [ ] `pve01` and other hosts: PQ KEX supported now? Remove the `ecdh-sha2-nistp384,ecdh-sha2-nistp521` fallbacks.
+- [ ] Migrate SSH user keys (`vm_ed25519`, `id_ed25519_sk`) off Ed25519 (`ssh-mldsa87-p384` where supported, otherwise `ecdsa-sha2-nistp384` / `sk-ecdsa-sha2-nistp384@openssh.com`).
+- [ ] Remove the trailing `ssh-ed25519*` fallback from `HostKeyAlgorithms` once target hosts offer ML-DSA, P-384/P-521, or RSA-SHA2.
+- [ ] GnuPG: add PQ encryption subkey (`ky768_cv25519` / `ky1024_cv448`), phase out `cv25519`, and plan rotation off `Ed25519` before 2027-12-31.
+- [ ] Key expiry (2028-06-24): extend or rotate, ideally to PQ (ML-KEM + ML-DSA) or `nistp384`/`nistp521` interim.
