@@ -27,7 +27,9 @@ function myip() {
 }
 
 function randpw() {
-  openssl rand -base64 4 | md5 | head -c$1 ; echo
+  local len="${1:-24}"
+  openssl rand -base64 "$len" | tr -d '\n=' | tr '+/' '-_' | head -c "$len"
+  echo
 }
 
 function showcert() {
