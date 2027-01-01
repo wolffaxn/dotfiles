@@ -104,16 +104,20 @@ Key `5B27 0D6B 6BBD 7FC9 86EB 6BD5 9BEE 9280 430E 33B0` (primary key is offline,
 
 | Subkey | Algorithm | Usage | Expires |
 |---|---|---|---|
-| `CC475A552C299D3B` | Ed25519 | Sign | 2028-06-24 |
-| `4796CEF4BD35A2B7` | Curve25519 (cv25519) | Encrypt | 2028-06-24 |
-| `964C06AD8D138ACB` | Ed25519 | Authenticate (SSH via gpg-agent) | 2028-06-24 |
+| `CC475A552C299D3B` | Ed25519 | Sign (YubiKey 5 NFC) | 2028-06-24 |
+| `4796CEF4BD35A2B7` | Curve25519 (cv25519) | Encrypt (classical fallback, YubiKey 5 NFC) | 2028-06-24 |
+| `964C06AD8D138ACB` | Ed25519 | Authenticate (SSH via gpg-agent, YubiKey 5 NFC) | 2028-06-24 |
+| `B6FB76668713F58E` | Kyber-768 + Curve25519 (`ky768_cv25519`) | Encrypt (PQ hybrid, software key; added 2026-12-07) | 2028-12-06 |
 
-The key is **not post-quantum** and relies exclusively on 25519 curves:
+Encryption is **post-quantum protected** for PQ-capable senders via `ky768_cv25519` (`B6FB76668713F58E`), while the classical components remain affected by the 2026-12-30 USG/NIST guidance:
 
-- The encryption subkey (`cv25519`) is exposed to harvest-now-decrypt-later and is deprecated under the 2026-12-30 USG/NIST guidance (highest priority).
-- The primary (`[C]`), signing (`[S]`), and authentication (`[A]`) keys use `Ed25519`, which is also slated for accelerated migration (NIST: disallowed after 2027-12-31).
+- The legacy `cv25519` encryption subkey (`4796CEF4BD35A2B7`) is still active as a fallback for non-PQ senders and should be retired or replaced (e.g. with `nistp384`) before 2027-12-31.
+- The primary (`[C]`), signing (`[S]`), and authentication (`[A]`) keys use `Ed25519`, which is slated for accelerated migration (NIST: disallowed after 2027-12-31).
 
 ### Migration plan: add a PQ encryption subkey
+
+> [!NOTE]
+> Completed on 2026-12-07: subkey `B6FB76668713F58E` (`ky768_cv25519`, expires `2028-12-06`) is active in `~/.gnupg`. The procedure below is kept as reference for future rotations.
 
 GnuPG 2.5.24 supports ML-KEM (Kyber) hybrid encryption subkeys such as `ky768_cv25519` (ML-KEM-768 + X25519) and `ky1024_cv448` / `ky1024_bp384` (plus RFC-9980 mode via `--allow-9980`). ML-DSA signatures are not yet available in GnuPG; if ML-DSA is not ready before the 2027-12-31 deprecation deadline, plan a full key rotation of the primary key and `[S]`/`[A]` subkeys to `nistp384`, `nistp521`, or `rsa4096` as an interim bridge (and update `default-key` in `gpg.conf`, `gpg_keyid` in `.chezmoi.toml.tmpl`, and `signing.key` in `dot_config/jj/config.toml`).
 
@@ -297,7 +301,7 @@ gpg --import-ownertrust <BACKUP>/trustdb.txt
 gpg -K --keyid-format long
 ```
 
-Expected result: `sec#` (primary key not present) and all secret subkeys (`[S]`, `[E]` cv25519, `[A]` and, if already added, the `ky768_cv25519` `[E]` subkey). If it shows `sec` without `#`, the primary key was imported by mistake. Remove the secret keys with `gpg --delete-secret-keys <FPR>` and import `sub_priv.asc` again.
+Expected result: `sec#` (primary key not present) and all secret subkeys (`[S]`, `[E]` cv25519, `[A]`, and `[E]` `ky768_cv25519` `B6FB76668713F58E`). If it shows `sec` without `#`, the primary key was imported by mistake. Remove the secret keys with `gpg --delete-secret-keys <FPR>` and import `sub_priv.asc` again.
 
 If a backup has no `sub_priv.asc` (created without it), extract the subkeys first: import `pub.asc` and `priv.asc` into a temporary `GNUPGHOME` (see steps 1-2 of the [Migration plan](#migration-plan-add-a-pq-encryption-subkey)), run `gpg --armor --export-secret-subkeys <FPR> > sub_priv.asc` there, and import that file as above.
 
@@ -305,9 +309,9 @@ To restore the **full** key (for example for the PQ migration), follow steps 1-2
 
 ### Open decisions
 
-- Whether to retire the `cv25519` encryption subkey immediately after adding a PQ subkey or replace the classical fallback with `nistp384` until all correspondents support PQ.
+- Whether to retire the `cv25519` encryption subkey (`4796CEF4BD35A2B7`) now or replace the classical fallback with `nistp384` until all correspondents support PQ.
 - Whether to rotate the `Ed25519` primary/signing/auth keys to `nistp384`/`nistp521` (interim) now or wait to see if GnuPG adds ML-DSA support well ahead of 2027-12-31.
-- Whether the YubiKey (`scdaemon.conf`) matters here: the Kyber subkey is a software key, because the current YubiKey 5 does not support ML-KEM (note: YubiKey 5 OpenPGP firmware ≥ 5.2.3 supports `nistp384`).
+- YubiKey 5 NFC (`scdaemon.conf`, firmware `5.2.7`): the `ky768_cv25519` subkey (`B6FB76668713F58E`) stays a software key because YubiKey 5 does not support ML-KEM (OpenPGP 3.4 on FW 5.2.7 supports `nistp384`, `nistp521`, and `rsa4096` for classical slots).
 
 ## Review checklist (periodic)
 
@@ -315,5 +319,6 @@ To restore the **full** key (for example for the PQ migration), follow steps 1-2
 - [ ] `pve01` and other hosts: PQ KEX supported now? Remove the `ecdh-sha2-nistp384,ecdh-sha2-nistp521` fallbacks.
 - [ ] Migrate SSH user keys (`vm_ed25519`, `id_ed25519_sk`) off Ed25519 (`ssh-mldsa87-p384` where supported, otherwise `ecdsa-sha2-nistp384` / `sk-ecdsa-sha2-nistp384@openssh.com`).
 - [ ] Remove the trailing `ssh-ed25519*` fallback from `HostKeyAlgorithms` once target hosts offer ML-DSA, P-384/P-521, or RSA-SHA2.
-- [ ] GnuPG: add PQ encryption subkey (`ky768_cv25519` / `ky1024_cv448`), phase out `cv25519`, and plan rotation off `Ed25519` before 2027-12-31.
-- [ ] Key expiry (2028-06-24): extend or rotate, ideally to PQ (ML-KEM + ML-DSA) or `nistp384`/`nistp521` interim.
+- [x] GnuPG: add PQ encryption subkey (`B6FB76668713F58E`, `ky768_cv25519`, added 2026-12-07).
+- [ ] GnuPG: phase out `cv25519` (`4796CEF4BD35A2B7`) and plan rotation off `Ed25519` before 2027-12-31.
+- [ ] Key expiry (`2028-06-24` primary/classical subkeys, `2028-12-06` PQ subkey): extend or rotate, ideally to PQ (ML-KEM + ML-DSA) or `nistp384`/`nistp521` interim.
